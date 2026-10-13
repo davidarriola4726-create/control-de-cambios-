@@ -199,7 +199,7 @@ function limpiarTelefonoTexto(val: any): string {
   return s;
 }
 
-const URL_SCRIPT = "https://script.google.com/macros/s/AKfycbxDTuEv7qVCPb_fVjNGWj737JUgqH_DXCT83YXSrBTWXYS4iFMA4ldGFyPetYee-xiX4g/exec";
+const URL_SCRIPT = "https://script.google.com/macros/s/AKfycbwJMlgR3PbCza2uONf1uKY3S4lBSTBflCITOCFM5extuztHTI8WXx9I90MRqudHeDeccw/exec";
 const GOOGLE_SHEETS_URL = URL_SCRIPT;
 
 // Reintentar envío a Google Sheets en segundo plano
