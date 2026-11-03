@@ -157,146 +157,115 @@ function buscarFilaPorIdONumero(sheet, idBuscado, facturaOpcional) {
 }
 
 // -------------------------------------------------------------
-// 📥 doGet: LECTURA EN TIEMPO REAL DE TODAS LAS FILAS SIN EXCEPCIÓN
+// 📥 obtenerReclamos: LECTURA DE TODAS LAS FILAS DE "RECLAMOS"
+// -------------------------------------------------------------
+function obtenerReclamos() {
+  const hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("RECLAMOS");
+  if (!hoja) return [];
+  
+  const lastRow = hoja.getLastRow();
+  if (lastRow < 2) return [];
+
+  const lastCol = Math.max(hoja.getLastColumn(), 22);
+  const data = hoja.getRange(2, 1, lastRow - 1, lastCol).getDisplayValues();
+  
+  // Encabezados para búsqueda inteligente si las columnas cambian
+  const headers = hoja.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || '').trim().toLowerCase());
+  
+  let idxId = 0;
+  let idxRuta = 1;
+  let idxVendedor = 2;
+  let idxCliente = 3;
+  let idxTelefono = 4;
+  let idxFactura = 5;
+  let idxProducto = 6;
+  let idxMotivo = 7;
+  let idxFecha = 8;
+  let idxHora = 9;
+  let idxFirmaV = 10;
+  let idxFirmaC = 11;
+  let idxProcAcept = 12;
+  let idxProcRech = 13;
+  let idxProcEntr = 14;
+  let idxCambEntr = 15;
+  let idxProdRecib = 16;
+  let idxCantidad = 19;
+  let idxDireccion = 20;
+
+  for (let c = 0; c < headers.length; c++) {
+    const h = headers[c];
+    if (h.includes("id")) idxId = c;
+    else if (h.includes("ruta")) idxRuta = c;
+    else if (h.includes("vendedor")) idxVendedor = c;
+    else if (h.includes("cliente") && !h.includes("firma") && !h.includes("direc") && !h.includes("tel")) idxCliente = c;
+    else if (h.includes("tel")) idxTelefono = c;
+    else if (h.includes("factura")) idxFactura = c;
+    else if (h.includes("producto") && !h.includes("cant") && !h.includes("recib")) idxProducto = c;
+    else if (h.includes("motivo")) idxMotivo = c;
+    else if (h.includes("fecha")) idxFecha = c;
+    else if (h.includes("hora")) idxHora = c;
+    else if (h.includes("firma") && h.includes("vendedor")) idxFirmaV = c;
+    else if (h.includes("firma") && h.includes("cliente")) idxFirmaC = c;
+    else if (h.includes("aceptado")) idxProcAcept = c;
+    else if (h.includes("rechazado")) idxProcRech = c;
+    else if (h.includes("entrega") && !h.includes("cambio")) idxProcEntr = c;
+    else if (h.includes("cambio entregado")) idxCambEntr = c;
+    else if (h.includes("recibido")) idxProdRecib = c;
+    else if (h.includes("cant")) idxCantidad = c;
+    else if (h.includes("direc")) idxDireccion = c;
+  }
+
+  const lista = [];
+
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i];
+    const id = row[idxId] ? String(row[idxId]).trim() : ("N° " + ("00000" + (i + 1)).slice(-5));
+    if (!id && !row[idxCliente] && !row[idxProducto]) continue;
+
+    let tel = row[idxTelefono] ? String(row[idxTelefono]).trim() : "";
+    if (tel.startsWith("'")) tel = tel.substring(1).trim();
+
+    const fechaRaw = row[idxFecha] || "";
+    const cantNum = parseInt(row[idxCantidad], 10);
+
+    lista.push({
+      id: id,
+      idReclamo: id,
+      voucherNumber: id,
+      ruta: row[idxRuta] || "",
+      vendedor: row[idxVendedor] || "",
+      cliente: row[idxCliente] || "",
+      telefono: tel,
+      factura: row[idxFactura] || "",
+      producto: row[idxProducto] || "",
+      motivo: row[idxMotivo] || "",
+      fecha: fechaRaw,
+      hora: row[idxHora] || "",
+      firmaVendedor: row[idxFirmaV] || "",
+      firmaCliente: row[idxFirmaC] || "",
+      procesoAceptado: (row[idxProcAcept] || "").trim().toUpperCase() === "SI",
+      procesoRechazado: (row[idxProcRech] || "").trim().toUpperCase() === "SI",
+      enProcesoEntrega: (row[idxProcEntr] || "").trim().toUpperCase() === "SI",
+      cambioEntregado: (row[idxCambEntr] || "").trim().toUpperCase() === "SI",
+      productoRecibido: (row[idxProdRecib] || "").trim().toUpperCase() === "SI",
+      cantidad: isNaN(cantNum) || cantNum <= 0 ? 1 : cantNum,
+      direccion: row[idxDireccion] || ""
+    });
+  }
+
+  return lista;
+}
+
+// -------------------------------------------------------------
+// 📥 doGet: RESPONDE AL NAVEGADOR / WEB APP CON LOS RECLAMOS (JSON)
 // -------------------------------------------------------------
 function doGet(e) {
   try {
-    var sheet = obtenerHojaReclamos();
-    var lastRow = sheet.getLastRow();
-    
-    if (lastRow < 2) {
-      return ContentService.createTextOutput(JSON.stringify([]))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-    
-    var numCols = Math.max(sheet.getLastColumn(), 22);
-    var numRows = lastRow - 1;
-    var dataValues = sheet.getRange(2, 1, numRows, numCols).getValues();
-    var dataDisplay = sheet.getRange(2, 1, numRows, numCols).getDisplayValues();
-    
-    // Mapeo dinámico de columnas por encabezado
-    var headers = sheet.getRange(1, 1, 1, numCols).getValues()[0];
-    var tieneColumnaPiloto = false;
-    var idxPhoto = 6;
-    var idxProducto = 7;
-    var idxMotivo = 8;
-    var idxFecha = 9;
-    var idxHora = 10;
-    var idxFirmaV = 11;
-    var idxFirmaC = 12;
-    var idxProcAcept = 13;
-    var idxProcRech = 14;
-    var idxProcEntr = 15;
-    var idxCambEntr = 16;
-    var idxDireccion = 17;
-    var idxCantidad = 18;
-    var idxCambio = 19;      // Columna T (índice 19 en 0-based)
-    var idxDevolucion = 20;  // Columna U (índice 20 en 0-based)
-    var idxReparacion = 21;  // Columna V (índice 21 en 0-based)
-
-    for (var c = 0; c < headers.length; c++) {
-      var hName = String(headers[c] || '').trim().toLowerCase();
-      if (hName === "piloto" || hName === "conductor" || hName === "chofer") {
-        tieneColumnaPiloto = true;
-      }
-      if (hName === "cambio" && hName !== "cambio entregado") {
-        idxCambio = c;
-      }
-      if (hName.indexOf("devoluc") !== -1) {
-        idxDevolucion = c;
-      }
-      if (hName.indexOf("reparac") !== -1) {
-        idxReparacion = c;
-      }
-      if (hName.indexOf("direcci") !== -1 || hName === "direccion") {
-        idxDireccion = c;
-      }
-      if (hName.indexOf("cantid") !== -1 || hName === "cantidad") {
-        idxCantidad = c;
-      }
-    }
-
-    if (tieneColumnaPiloto) {
-      // Formato anterior si aún tiene columna Piloto en G
-      idxPhoto = 7;
-      idxProducto = 8;
-      idxMotivo = 9;
-      idxFecha = 10;
-      idxHora = 11;
-      idxFirmaV = 12;
-      idxFirmaC = 13;
-      idxProcAcept = 14;
-      idxProcRech = 15;
-      idxProcEntr = 16;
-      idxCambEntr = 17;
-      idxDireccion = 18;
-      idxCantidad = 19;
-    }
-
-    var lista = [];
-    
-    for (var i = 0; i < numRows; i++) {
-      var row = dataValues[i];
-      var rowDisp = dataDisplay[i];
-      var id = String(rowDisp[0] || row[0] || '').trim();
-      if (!id && !row[3] && !row[idxProducto]) continue; // Fila vacía
-      
-      // 📞 Teléfono: Leer exactamente como texto
-      var tel = String(rowDisp[4] || row[4] || '').trim();
-      if (tel.indexOf("'") === 0) {
-        tel = tel.substring(1).trim();
-      }
-
-      // Casillas de verificación: Cambio (Col T), Devolución (Col U), Reparación (Col V)
-      var rawCambio = String(rowDisp[idxCambio] || row[idxCambio] || '').trim().toUpperCase();
-      var rawDevolucion = String(rowDisp[idxDevolucion] || row[idxDevolucion] || '').trim().toUpperCase();
-      var rawReparacion = String(rowDisp[idxReparacion] || row[idxReparacion] || '').trim().toUpperCase();
-
-      var esCambio = (rawCambio === "SI" || rawCambio === "TRUE" || rawCambio === "1");
-      var esDevolucion = (rawDevolucion === "SI" || rawDevolucion === "TRUE" || rawDevolucion === "1");
-      var esReparacion = (rawReparacion === "SI" || rawReparacion === "TRUE" || rawReparacion === "1");
-
-      lista.push({
-        id: id || ("N° " + ("00000" + (i + 1)).slice(-5)),
-        ID_Reclamo: id,
-        voucherNumber: id,
-        ruta: String(rowDisp[1] || row[1] || ''),
-        vendedor: String(rowDisp[2] || row[2] || ''),
-        cliente: String(rowDisp[3] || row[3] || ''),
-        telefono: tel,
-        factura: String(rowDisp[5] || row[5] || ''),
-        photo: String(row[idxPhoto] || ''),
-        foto: String(row[idxPhoto] || ''),
-        producto: String(rowDisp[idxProducto] || row[idxProducto] || ''),
-        motivo: String(rowDisp[idxMotivo] || row[idxMotivo] || ''),
-        fecha: formatearFecha(row[idxFecha]),
-        hora: formatearHora(row[idxHora]),
-        firmaVendedor: String(row[idxFirmaV] || ''),
-        firmaCliente: String(row[idxFirmaC] || ''),
-        procesoAceptado: String(rowDisp[idxProcAcept] || row[idxProcAcept] || ''),
-        procesoRechazado: String(rowDisp[idxProcRech] || row[idxProcRech] || ''),
-        enProcesoEntrega: String(rowDisp[idxProcEntr] || row[idxProcEntr] || ''),
-        cambioEntregado: String(rowDisp[idxCambEntr] || row[idxCambEntr] || ''),
-        direccion: String(rowDisp[idxDireccion] || row[idxDireccion] || ''),
-        direccionCliente: String(rowDisp[idxDireccion] || row[idxDireccion] || ''),
-        clientAddress: String(rowDisp[idxDireccion] || row[idxDireccion] || ''),
-        cantidad: Number(row[idxCantidad]) || 1,
-        cantidadProducto: Number(row[idxCantidad]) || 1,
-        quantity: Number(row[idxCantidad]) || 1,
-        // 3 Casillas de verificación
-        cambio: esCambio,
-        Cambio: esCambio ? "SI" : "NO",
-        devolucion: esDevolucion,
-        Devolucion: esDevolucion ? "SI" : "NO",
-        reparacion: esReparacion,
-        Reparacion: esReparacion ? "SI" : "NO"
-      });
-    }
-    
-    return ContentService.createTextOutput(JSON.stringify(lista))
+    const reclamos = obtenerReclamos();
+    return ContentService.createTextOutput(JSON.stringify(reclamos))
       .setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ error: err.toString() }))
+  } catch (error) {
+    return ContentService.createTextOutput(JSON.stringify({ error: error.message }))
       .setMimeType(ContentService.MimeType.JSON);
   }
 }
