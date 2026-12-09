@@ -516,7 +516,9 @@
         }
 
         .tabla-contenedor { 
+            width: 100%;
             overflow-x: auto; 
+            -webkit-overflow-scrolling: touch;
             border-radius: 14px; 
             border: 1px solid var(--borde); 
             box-shadow: 0 4px 15px rgba(0,0,0,0.03);
@@ -1265,7 +1267,7 @@
         </div>
 
         <!-- 📊 TABLA CON TODAS LAS COLUMNAS Y EL ESTADO -->
-        <!-- ID Reclamo | Ruta | Vendedor | Cliente | 📍 Dirección | 📞 Teléfono | Factura | Photo | Producto | 📦 Cant. | Estado | Fecha | Hora | FirmaVendedor | FirmaCliente | Acciones -->
+        <!-- ID | Ruta | Vendedor | Cliente | Dirección | Teléfono | Factura | Foto | Producto | Cantidad | Estado | Fecha | Hora | FirmaVendedor | FirmaCliente | Acciones -->
         <div class="tabla-contenedor">
             <table>
                 <thead>
@@ -1277,9 +1279,9 @@
                         <th>📍 Dirección</th>
                         <th>📞 Teléfono</th>
                         <th>Factura</th>
-                        <th>Photo</th>
+                        <th>📸 Foto</th>
                         <th>Producto</th>
-                        <th>📦 Cant.</th>
+                        <th>📦 Cantidad</th>
                         <th>Estado</th>
                         <th>Fecha</th>
                         <th>Hora</th>
@@ -1450,6 +1452,25 @@
     </div>
 </div>
 
+<!-- 🗑️ MODAL DE CONFIRMACIÓN LIMPIAR TODO (SOLO ADMIN) -->
+<div class="modal-fondo" id="modalLimpiarTodo">
+    <div class="modal-caja">
+        <div class="modal-titulo" style="color:var(--peligro);">
+            <span>⚠️</span> Limpiar Todo el Historial
+        </div>
+        <p class="modal-texto" style="margin-bottom:14px;">
+            Esta acción eliminará permanentemente todos los reclamos registrados en el sistema y no se puede deshacer.<br><br>
+            Para confirmar, escriba <strong>ELIMINAR TODO</strong> en el recuadro:
+        </p>
+        <input type="text" id="inputConfirmarLimpiarTodo" placeholder="Escriba ELIMINAR TODO" style="margin-bottom:8px;">
+        <div id="errorLimpiarTodo" style="color:var(--peligro); font-size:12.5px; font-weight:700; min-height:18px;"></div>
+        <div class="modal-botones">
+            <button class="btn btn-sm" style="background:#cbd5e1; color:#334155;" onclick="cerrarModalLimpiarTodo()">Cancelar</button>
+            <button class="btn btn-sm btn-peligro" id="btnConfirmarLimpiarTodo" onclick="confirmarLimpiarTodoModal()">🗑️ Limpiar Todo</button>
+        </div>
+    </div>
+</div>
+
 <!-- 📜 MODAL CON CÓDIGO GOOGLE APPS SCRIPT OFICIAL -->
 <div class="modal-fondo" id="modalAppsScript">
     <div class="modal-caja" style="max-width:760px; max-height:90vh; overflow-y:auto;">
@@ -1582,6 +1603,9 @@ let fotoBase64Actual = "";
 let carpetaActiva = "TODAS";
 let fechaHoraEntregaForm = "";
 let fechaHoraEntregaModal = "";
+let guardandoEnCurso = false;
+let ultimoGuardadoLocalMs = 0;
+let ultimoSeqServidor = 0;
 
 // Instancias de Chart.js
 let chartRutasInstancia = null;
@@ -1714,6 +1738,7 @@ function iniciarSesion() {
 
     // Formulario: autoselección de Ruta y Vendedor
     const selAdmin = document.getElementById("selectRutaAdmin");
+    const btnLimpiarTodo = document.getElementById("btnLimpiarTodoAdmin");
     if (usuarioActual.rol === "admin") {
         document.getElementById("ruta").value = "Ruta 1";
         document.getElementById("vendedor").value = "BRYAN GOMEZ";
@@ -1722,7 +1747,7 @@ function iniciarSesion() {
             selAdmin.value = "Ruta 1";
         }
         document.getElementById("btnCampanita").classList.remove("oculto");
-        document.getElementById("btnLimpiarTodoAdmin").classList.remove("oculto");
+        if (btnLimpiarTodo) btnLimpiarTodo.classList.remove("oculto");
         carpetaActiva = "TODAS";
     } else {
         const rutaCanon = normalizarARutaId(usuarioActual.ruta, usuarioActual.vendedor);
@@ -1732,14 +1757,15 @@ function iniciarSesion() {
             selAdmin.classList.add("oculto");
         }
         document.getElementById("btnCampanita").classList.add("oculto");
-        document.getElementById("btnLimpiarTodoAdmin").classList.add("oculto");
-        carpetaActiva = rutaCanon;
+        if (btnLimpiarTodo) btnLimpiarTodo.classList.add("oculto");
+        carpetaActiva = "TODAS";
     }
 
     // Configurar permisos de los 5 checkboxes en el formulario
     aplicarPermisosCheckboxesForm();
 
     establecerFechaHoraActual();
+    renderizarBarraCarpetas();
     cargarReclamos(true);
 
     // Sincronización continua cada 3 segundos (tiempo real obligatorio)
@@ -1798,6 +1824,8 @@ function cerrarSesion() {
     document.getElementById("btnCerrarSesionTop").classList.add("oculto");
     document.getElementById("badgeUsuario").classList.add("oculto");
     document.getElementById("btnCampanita").classList.add("oculto");
+    const btnLimpiarTodo = document.getElementById("btnLimpiarTodoAdmin");
+    if (btnLimpiarTodo) btnLimpiarTodo.classList.add("oculto");
     document.getElementById("usuario").value = "";
     document.getElementById("contrasena").value = "";
     document.getElementById("msgLogin").style.display = "none";
@@ -1884,30 +1912,21 @@ function renderizarBarraCarpetas() {
         }
     });
 
-    if (usuarioActual.rol === "admin") {
-        // Carpeta "Todas las Rutas"
-        const chipTodas = document.createElement("div");
-        chipTodas.className = "carpeta-chip" + (carpetaActiva === "TODAS" ? " activa" : "");
-        chipTodas.innerHTML = `<span>📁 Todas las Rutas</span> <span class="carpeta-conteo">${conteos["TODAS"] || 0}</span>`;
-        chipTodas.onclick = () => seleccionarCarpeta("TODAS");
-        barra.appendChild(chipTodas);
+    // Carpeta "Todas las Rutas" visible para Administrador y Vendedores
+    const chipTodas = document.createElement("div");
+    chipTodas.className = "carpeta-chip" + (carpetaActiva === "TODAS" ? " activa" : "");
+    chipTodas.innerHTML = `<span>📁 Todas las Rutas</span> <span class="carpeta-conteo">(${conteos["TODAS"] || 0})</span>`;
+    chipTodas.onclick = () => seleccionarCarpeta("TODAS");
+    barra.appendChild(chipTodas);
 
-        // Carpeta individual para cada una de las 11 rutas
-        LISTA_RUTAS.forEach(r => {
-            const chip = document.createElement("div");
-            chip.className = "carpeta-chip" + (carpetaActiva === r.id ? " activa" : "");
-            chip.innerHTML = `<span>🚚 ${r.id}</span> <span class="carpeta-conteo">${conteos[r.id] || 0}</span>`;
-            chip.onclick = () => seleccionarCarpeta(r.id);
-            barra.appendChild(chip);
-        });
-    } else {
-        // Para usuario de ruta: muestra ÚNICAMENTE su propia carpeta
-        const miRuta = normalizarARutaId(usuarioActual.ruta, usuarioActual.vendedor);
+    // Carpetas individuales para las 11 rutas con contador automático: "Ruta X (N)"
+    LISTA_RUTAS.forEach(r => {
         const chip = document.createElement("div");
-        chip.className = "carpeta-chip activa";
-        chip.innerHTML = `<span>📁 Mi Carpeta (${miRuta})</span> <span class="carpeta-conteo">${conteos[miRuta] || 0}</span>`;
+        chip.className = "carpeta-chip" + (carpetaActiva === r.id ? " activa" : "");
+        chip.innerHTML = `<span>🚚 ${r.id}</span> <span class="carpeta-conteo">(${conteos[r.id] || 0})</span>`;
+        chip.onclick = () => seleccionarCarpeta(r.id);
         barra.appendChild(chip);
-    }
+    });
 }
 
 function seleccionarCarpeta(rutaId) {
@@ -1974,7 +1993,7 @@ function actualizarSiguienteId() {
     const campoId = document.getElementById("idReclamo");
     if (!campoId) return;
 
-    let maxNum = 0;
+    let maxNum = ultimoSeqServidor > 0 ? (ultimoSeqServidor - 1) : 0;
     (reclamosCache || []).forEach(r => {
         const n1 = extraerNumeroCorrelativo(r.id);
         const n2 = extraerNumeroCorrelativo(r.idReclamo);
@@ -1982,8 +2001,14 @@ function actualizarSiguienteId() {
         const n = Math.max(n1, n2, n3);
         if (n > maxNum) maxNum = n;
     });
+    if (idsEliminados && idsEliminados.size > 0) {
+        idsEliminados.forEach(delId => {
+            const nd = extraerNumeroCorrelativo(delId);
+            if (nd > maxNum) maxNum = nd;
+        });
+    }
     const sig = maxNum + 1;
-    // Formato exacto correlativo desde 01: N° 00001, N° 00002...
+    // Formato exacto correlativo secuencial sin repetirse: N° 00001, N° 00002...
     campoId.value = "N° " + String(sig).padStart(5, '0');
 }
 
@@ -2052,7 +2077,7 @@ function normalizarReclamo(item, idx = 0) {
         voucherNumber: id,
         idReclamo: id,
         ruta: ruta,
-        vendedor: item.vendedor || item.Vendedor || '',
+        vendedor: vendedor,
         cliente: item.cliente || item.Cliente || '',
         direccion: direccion,
         direccionCliente: direccion,
@@ -2067,7 +2092,7 @@ function normalizarReclamo(item, idx = 0) {
             if (t.startsWith("'")) t = t.substring(1).trim();
             return t;
         })(),
-        factura: item.factura || item.Factura || '',
+        factura: item.factura != null ? String(item.factura) : (item.Factura != null ? String(item.Factura) : ''),
         photo: item.photo || item.foto || item.Photo || item.Foto || '',
         producto: item.producto || item.Producto || '',
         cantidad: cantidad,
@@ -2090,37 +2115,76 @@ function normalizarReclamo(item, idx = 0) {
     };
 }
 
+function calcularHashDatos(lista) {
+    return JSON.stringify((lista || []).map(r => ({
+        id: r.id,
+        ruta: r.ruta || '',
+        vend: r.vendedor || '',
+        dir: r.direccion || '',
+        cant: r.cantidad || 1,
+        cli: r.cliente || '',
+        tel: r.telefono || '',
+        fac: r.factura || '',
+        prod: r.producto || '',
+        mot: r.motivo || '',
+        fec: r.fecha || '',
+        hor: r.hora || '',
+        foto: (r.photo || r.foto || '').length,
+        cam: !!r.cambio,
+        dev: !!r.devolucion,
+        rep: !!r.reparacion,
+        pa: !!r.procesoAceptado,
+        pr: !!r.procesoRechazado,
+        pe: !!r.enProcesoEntrega,
+        ce: !!r.cambioEntregado,
+        fe: r.fechaCambioEntregado || '',
+        prec: !!r.productoRecibido,
+        fv: (r.firmaVendedor || '').length,
+        fc: (r.firmaCliente || '').length
+    })));
+}
+
 async function obtenerDatosFrescos() {
     let datos = [];
-    let obtuveDatos = false;
+    let obtuveDatosServidor = false;
 
-    // Sincronizar lista de eliminados desde servidor (para que lo borrado por el Administrador nunca reviva)
+    // Sincronizar lista de eliminados y secuencia desde servidor
     try {
         const respDel = await fetch("/api/deleted-ids", { cache: "no-store" });
         if (respDel.ok) {
             const arrDel = await respDel.json();
             if (Array.isArray(arrDel)) {
-                arrDel.forEach(x => idsEliminados.add(String(x).trim().toLowerCase()));
+                idsEliminados = new Set(arrDel.map(x => String(x).trim().toLowerCase()));
                 localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
             }
         }
     } catch (e) {}
 
-    // 1. Intento rápido vía API del servidor local
+    try {
+        const respSeq = await fetch("/api/next-id", { cache: "no-store" });
+        if (respSeq.ok) {
+            const seqJson = await respSeq.json();
+            if (seqJson && typeof seqJson.nextSeq === "number") {
+                ultimoSeqServidor = seqJson.nextSeq;
+            }
+        }
+    } catch (e) {}
+
+    // 1. Lectura autoritativa desde el backend local persistente (/api/records -> data/claims.json)
     try {
         const resp = await fetch("/api/records", { cache: "no-store" });
         if (resp.ok) {
             const arr = await resp.json();
-            if (Array.isArray(arr) && arr.length > 0) {
+            if (Array.isArray(arr)) {
                 datos = arr.map((item, idx) => normalizarReclamo(item, idx)).filter(Boolean);
-                obtuveDatos = true;
+                obtuveDatosServidor = true;
             }
         }
     } catch (err) {
         console.warn("Fallo lectura /api/records:", err);
     }
 
-    // 2. Consulta directa a Google Apps Script (tiempo real exacto con Google Sheets)
+    // 2. Consulta adicional a Google Apps Script (si devuelve JSON válido, combinar sin perder datos locales)
     try {
         const respSheets = await fetch(WEB_APP_URL, { cache: "no-store" });
         if (respSheets.ok) {
@@ -2130,32 +2194,25 @@ async function obtenerDatosFrescos() {
                 const items = Array.isArray(resJson) ? resJson : (resJson.reclamos || resJson.records || resJson.data || []);
                 if (Array.isArray(items) && items.length > 0) {
                     const sheetsData = items.map((item, idx) => normalizarReclamo(item, idx)).filter(Boolean);
-                    
-                    const listaCombinada = [];
-                    function mezclarRegistro(r) {
+                    const listaCombinada = [...datos];
+                    sheetsData.forEach(r => {
                         if (!r || !r.id) return;
                         const idx = listaCombinada.findIndex(x => sonElMismoReclamo(x.id, r.id) || sonElMismoReclamo(x.voucherNumber, r.id));
-                        if (idx !== -1) {
-                            listaCombinada[idx] = { ...listaCombinada[idx], ...r };
-                        } else {
+                        if (idx === -1) {
                             listaCombinada.push(r);
                         }
-                    }
-                    // Primero datos leídos de Google Sheets (todas las filas)
-                    sheetsData.forEach(mezclarRegistro);
-                    // Combinar con datos del backend local
-                    datos.forEach(mezclarRegistro);
+                    });
                     datos = listaCombinada;
-                    obtuveDatos = true;
+                    obtuveDatosServidor = true;
                 }
             }
         }
     } catch (e) {
-        console.warn("Fallo lectura directa de Google Sheets:", e);
+        // Silencioso si Apps Script no expone doGet JSON
     }
 
-    // 3. Fallback a backup en localStorage si la red falló
-    if (!obtuveDatos || datos.length === 0) {
+    // 3. Fallback a backup en localStorage SOLO si el servidor local no respondió
+    if (!obtuveDatosServidor) {
         const local = localStorage.getItem("myg_reclamos_backup");
         if (local) {
             try {
@@ -2205,13 +2262,18 @@ async function cargarDatos() {
 window.cargarDatos = cargarDatos;
 
 async function sincronizarEnSegundoPlano() {
-    if (!usuarioActual || sincronizandoEnCurso) return;
+    if (!usuarioActual || sincronizandoEnCurso || guardandoEnCurso) return;
+    if (Date.now() - ultimoGuardadoLocalMs < 2500) return;
+
     sincronizandoEnCurso = true;
     const indicador = document.getElementById("indicadorSincro");
     const textoSincro = document.getElementById("textoSincro");
 
     try {
         const datos = await obtenerDatosFrescos();
+        if (guardandoEnCurso || (Date.now() - ultimoGuardadoLocalMs < 2500)) {
+            return;
+        }
         if (datos && Array.isArray(datos)) {
             procesarDatosRecibidos(datos, false);
             if (textoSincro) textoSincro.textContent = "Sincronizado (3s)";
@@ -2262,31 +2324,12 @@ function procesarDatosRecibidos(nuevosDatos, esPrimerCarga) {
         });
     }
 
-    // Hash para detectar inmediatamente cualquier cambio (estados, dirección, cantidad, etc.)
-    const nuevoHash = JSON.stringify(nuevosDatos.map(r => ({
-        id: r.id,
-        dir: r.direccion || '',
-        cant: r.cantidad || 1,
-        cli: r.cliente || '',
-        tel: r.telefono || '',
-        fac: r.factura || '',
-        prod: r.producto || '',
-        mot: r.motivo || '',
-        pa: !!r.procesoAceptado,
-        pr: !!r.procesoRechazado,
-        pe: !!r.enProcesoEntrega,
-        ce: !!r.cambioEntregado,
-        fe: r.fechaCambioEntregado || '',
-        prec: !!r.productoRecibido,
-        fv: (r.firmaVendedor || '').length,
-        fc: (r.firmaCliente || '').length
-    })));
-
+    const nuevoHash = calcularHashDatos(nuevosDatos);
     const huboCambios = (nuevoHash !== hashDatosPrevios) || esPrimerCarga;
     hashDatosPrevios = nuevoHash;
 
     reclamosCache = nuevosDatos;
-    localStorage.setItem("myg_reclamos_backup", JSON.stringify(reclamosCache));
+    try { localStorage.setItem("myg_reclamos_backup", JSON.stringify(reclamosCache)); } catch (e) {}
 
     if (huboCambios) {
         actualizarSiguienteId();
@@ -2537,25 +2580,16 @@ function renderizarTabla() {
     const tbody = document.getElementById("cuerpoTabla");
     tbody.innerHTML = "";
 
-    let lista = reclamosCache || [];
+    let lista = [...(reclamosCache || [])];
 
-    // 🔒 RESTRICCIÓN DE ACCESO: Cada ruta ve ÚNICAMENTE sus propios reclamos
-    if (usuarioActual && usuarioActual.rol === "ruta") {
-        const miRuta = normalizarARutaId(usuarioActual.ruta, usuarioActual.vendedor);
-        lista = (reclamosCache || []).filter(r => normalizarARutaId(r.ruta, r.vendedor) === miRuta);
-    } else if (usuarioActual && usuarioActual.rol === "admin") {
-        // 🔑 ADMINISTRADOR: ve todo en "TODAS" o filtra por la carpeta seleccionada
-        if (carpetaActiva && carpetaActiva !== "TODAS") {
-            const carpetaFiltro = normalizarARutaId(carpetaActiva, "");
-            lista = (reclamosCache || []).filter(r => normalizarARutaId(r.ruta, r.vendedor) === carpetaFiltro);
-        } else {
-            // "TODAS" -> Sin ningún filtro, ve la totalidad absoluta
-            lista = reclamosCache || [];
-        }
+    // Filtrado por carpeta activa: "TODAS" muestra todo; "Ruta 1".."Ruta 11" filtra esa ruta
+    if (carpetaActiva && carpetaActiva !== "TODAS") {
+        const carpetaFiltro = normalizarARutaId(carpetaActiva, "");
+        lista = lista.filter(r => normalizarARutaId(r.ruta, r.vendedor) === carpetaFiltro);
     }
 
     if (lista.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="16" style="text-align:center; padding:35px; color:var(--textoClaro); font-weight:600;">No hay reclamos en esta carpeta.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="16" style="text-align:center; padding:35px; color:var(--textoClaro); font-weight:600;">No hay reclamos en esta carpeta</td></tr>`;
         return;
     }
 
@@ -2629,7 +2663,7 @@ function renderizarTabla() {
             </td>
             <td>
                 <div class="acciones-btns">
-                    <button class="btn btn-sm" style="background:#f59e0b; color:white;" onclick="cargarReclamoParaEditar('${r.id}')" title="Modificar Reclamo y Campos">✏️ Editar</button>
+                    ${esAdmin ? `<button class="btn btn-sm" style="background:#f59e0b; color:white;" onclick="cargarReclamoParaEditar('${r.id}')" title="Modificar Reclamo (Solo Administrador)">✏️ Editar</button>` : ''}
                     <button class="btn btn-sm btn-primario" onclick="verDetalle('${r.id}')" title="Ver Detalle del Reclamo">👁️ Ver Detalle</button>
                     <button class="btn btn-sm btn-exito" onclick="imprimirReporteReclamo('${r.id}')" title="Imprimir Reporte en 1 Hoja A4">🖨️ Imprimir Reporte</button>
                     <button class="btn btn-sm" style="background:#0284c7; color:white;" onclick="abrirModalGestionEstados('${r.id}')" title="${esAdmin ? 'Gestionar Estados' : 'Ver Estados'}">⚙️ Estado</button>
@@ -2827,34 +2861,41 @@ async function guardarEstadosDesdeModal() {
     };
 
     // Actualizar objeto en caché en su posición exacta (sin duplicar)
-    const index = reclamosCache.findIndex(x => sonElMismoReclamo(x.id, id) || sonElMismoReclamo(x.voucherNumber, id));
-    if (index !== -1) {
-        reclamosCache[index] = { ...reclamosCache[index], ...camposActualizados };
-    }
-    localStorage.setItem("myg_reclamos_backup", JSON.stringify(reclamosCache));
-
-    // Actualizar en backend local (PUT /api/records/:id)
+    guardandoEnCurso = true;
+    ultimoGuardadoLocalMs = Date.now();
     try {
-        await fetch(`/api/records/${encodeURIComponent(id)}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(reclamosCache[index])
-        });
-    } catch (e) {
-        console.warn("Error actualizando backend:", e);
+        const index = reclamosCache.findIndex(x => sonElMismoReclamo(x.id, id) || sonElMismoReclamo(x.voucherNumber, id));
+        if (index !== -1) {
+            reclamosCache[index] = { ...reclamosCache[index], ...camposActualizados };
+        }
+        ultimoGuardadoLocalMs = Date.now();
+        hashDatosPrevios = calcularHashDatos(reclamosCache);
+        try { localStorage.setItem("myg_reclamos_backup", JSON.stringify(reclamosCache)); } catch (e) {}
+
+        // Actualizar en backend local (PUT /api/records/:id)
+        try {
+            await fetch(`/api/records/${encodeURIComponent(id)}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(reclamosCache[index])
+            });
+        } catch (e) {
+            console.warn("Error actualizando backend:", e);
+        }
+
+        // Sincronizar actualización con Google Sheets hoja "RECLAMOS" (modo actualización por ID)
+        enviarActualizacionGoogleSheets(reclamosCache[index], true).catch(() => {});
+
+        cerrarModalEstados();
+        mostrarMensaje("mensajeAccion", `✅ ¡Estados del reclamo ${id} actualizados con éxito!`, "exito");
+        renderizarBarraCarpetas();
+        renderizarTabla();
+        actualizarGraficas();
+    } finally {
+        guardandoEnCurso = false;
+        btn.disabled = false;
+        btn.textContent = "💾 Guardar Estado";
     }
-
-    // Sincronizar actualización con Google Sheets hoja "RECLAMOS" (modo actualización por ID)
-    enviarActualizacionGoogleSheets(reclamosCache[index], true);
-
-    cerrarModalEstados();
-    btn.disabled = false;
-    btn.textContent = "💾 Guardar Estado";
-
-    mostrarMensaje("mensajeAccion", `✅ ¡Estados del reclamo ${id} actualizados con éxito!`, "exito");
-    renderizarBarraCarpetas();
-    renderizarTabla();
-    actualizarGraficas();
 }
 
 // -------------------------------------------------------------
@@ -2863,6 +2904,11 @@ async function guardarEstadosDesdeModal() {
 let reclamoEnEdicionId = null;
 
 function cargarReclamoParaEditar(id) {
+    if (!usuarioActual || usuarioActual.rol !== "admin") {
+        mostrarMensaje("mensajeAccion", "❌ Permiso denegado: Solo el Administrador puede editar reclamos.", "error");
+        return;
+    }
+
     const r = reclamosCache.find(x => sonElMismoReclamo(x.id, id) || sonElMismoReclamo(x.voucherNumber, id));
 
     if (!r) {
@@ -3146,7 +3192,7 @@ function recopilarDatosFormulario() {
 }
 
 // -------------------------------------------------------------
-// 💾 GUARDAR RECLAMO (FUNCIÓN OFICIAL CONECTADA A GOOGLE APPS SCRIPT)
+// 💾 GUARDAR RECLAMO (GUARDADO PERMANENTE EN SERVIDOR + TABLA INMEDIATA)
 // -------------------------------------------------------------
 async function guardarReclamo(datos) {
   if (!datos || (typeof datos === "object" && datos instanceof Event)) {
@@ -3160,72 +3206,95 @@ async function guardarReclamo(datos) {
     btn.textContent = "⏳ Guardando...";
   }
 
-  const envio = {
-    idReclamo: datos.idReclamo,
-    ruta: datos.ruta,
-    vendedor: datos.vendedor,
-    cliente: datos.cliente,
-    direccion: datos.direccion,
-    telefono: datos.telefono,
-    factura: datos.factura,
-    producto: datos.producto,
-    cantidad: datos.cantidad,
-    motivo: datos.motivo,
-    firmaVendedor: datos.firmaVendedor,
-    firmaCliente: datos.firmaCliente
-  };
+  guardandoEnCurso = true;
+  ultimoGuardadoLocalMs = Date.now();
+
+  const esEdicion = Boolean(reclamoEnEdicionId);
+  const idObjetivo = esEdicion ? reclamoEnEdicionId : datos.id;
 
   try {
-    await fetch(URL_SCRIPT, {
-      method: "POST",
-      mode: "no-cors",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(envio)
-    });
+    let registroFinal = normalizarReclamo(datos) || datos;
 
-    // Sincronización en caché local y UI
-    const id = envio.idReclamo || datos.id;
-    const indexExistente = reclamosCache.findIndex(x => sonElMismoReclamo(x.id, id) || sonElMismoReclamo(x.voucherNumber, id));
-    const esModificacion = (reclamoEnEdicionId !== null) || (indexExistente !== -1);
+    // 1. Guardado permanente en el backend (/api/records -> data/claims.json)
+    try {
+      const endpoint = esEdicion ? `/api/records/${encodeURIComponent(idObjetivo)}` : "/api/records";
+      const method = esEdicion ? "PUT" : "POST";
+      const payloadServidor = { ...datos, esEdicion };
 
-    if (esModificacion) {
-      const idxActualizar = indexExistente !== -1 ? indexExistente : reclamosCache.findIndex(x => sonElMismoReclamo(x.id, reclamoEnEdicionId) || sonElMismoReclamo(x.voucherNumber, reclamoEnEdicionId));
-      if (idxActualizar !== -1) {
-        reclamosCache[idxActualizar] = { ...reclamosCache[idxActualizar], ...datos };
-      } else {
-        reclamosCache.unshift(datos);
+      const resp = await fetch(endpoint, {
+        method: method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadServidor)
+      });
+
+      if (resp.ok) {
+        const guardadoServidor = await resp.json();
+        const normalizado = normalizarReclamo(guardadoServidor);
+        if (normalizado) registroFinal = normalizado;
+        const seqAsignado = extraerNumeroCorrelativo(registroFinal.id);
+        if (seqAsignado >= ultimoSeqServidor) {
+          ultimoSeqServidor = seqAsignado + 1;
+        }
       }
-      fetch(`/api/records/${encodeURIComponent(id)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(datos)
-      }).catch(e => console.warn(e));
-    } else {
-      reclamosCache.unshift(datos);
-      idsConocidos.add(id);
-      fetch("/api/records", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(datos)
-      }).catch(e => console.warn(e));
+    } catch (errServer) {
+      console.warn("Backend local no disponible, guardando en almacenamiento local:", errServer);
     }
 
+    // 2. Actualizar memoria local (reclamosCache) al instante sin recargar
+    if (esEdicion) {
+      const idxActualizar = reclamosCache.findIndex(
+        x => sonElMismoReclamo(x.id, idObjetivo) || sonElMismoReclamo(x.voucherNumber, idObjetivo)
+      );
+      if (idxActualizar !== -1) {
+        reclamosCache[idxActualizar] = { ...reclamosCache[idxActualizar], ...registroFinal };
+      } else {
+        reclamosCache.unshift(registroFinal);
+      }
+    } else {
+      // Asegurar que no exista otro registro con el mismo ID en caché
+      reclamosCache = reclamosCache.filter(
+        x => !sonElMismoReclamo(x.id, registroFinal.id) && !sonElMismoReclamo(x.voucherNumber, registroFinal.id)
+      );
+      reclamosCache.unshift(registroFinal);
+      idsConocidos.add(registroFinal.id);
+    }
+
+    // Si está filtrada otra carpeta distinta a la del nuevo reclamo, cambiar a "Todas las Rutas" para que se vea de inmediato
+    if (carpetaActiva && carpetaActiva !== "TODAS" && normalizarARutaId(carpetaActiva, "") !== normalizarARutaId(registroFinal.ruta, registroFinal.vendedor)) {
+      carpetaActiva = "TODAS";
+    }
+
+    ultimoGuardadoLocalMs = Date.now();
+    hashDatosPrevios = calcularHashDatos(reclamosCache);
     try { localStorage.setItem("myg_reclamos_backup", JSON.stringify(reclamosCache)); } catch (e) {}
 
+    // 3. Limpiar formulario (avanza al siguiente ID secuencial) y refrescar tabla, carpetas y gráficas
     limpiarFormulario();
     renderizarBarraCarpetas();
     renderizarTabla();
     actualizarGraficas();
 
-    alert("✅ ¡ENVIADO! Revisa tu hoja RECLAMOS");
+    // 4. Sincronización en segundo plano con Google Apps Script (sin bloquear el guardado local)
+    enviarActualizacionGoogleSheets(registroFinal, esEdicion).catch(() => {});
+
+    mostrarMensaje(
+      "mensajeAccion",
+      esEdicion
+        ? `✅ Reclamo ${registroFinal.id} actualizado permanentemente.`
+        : `✅ Reclamo ${registroFinal.id} guardado y agregado a la tabla.`,
+      "exito"
+    );
     return true;
   } catch (error) {
-    alert("❌ Error: " + error.message);
+    mostrarMensaje("mensajeAccion", "❌ Error al guardar el reclamo: " + error.message, "error");
     return false;
   } finally {
-    if (btn && !reclamoEnEdicionId) {
+    guardandoEnCurso = false;
+    if (btn) {
       btn.disabled = false;
-      btn.textContent = "💾 Guardar Reclamo";
+      if (!reclamoEnEdicionId) {
+        btn.textContent = "💾 Guardar Reclamo";
+      }
     }
   }
 }
@@ -3461,6 +3530,9 @@ async function ejecutarEliminacion() {
     btn.disabled = false;
     btn.textContent = "🗑️ Eliminar";
 
+    ultimoGuardadoLocalMs = Date.now();
+    hashDatosPrevios = calcularHashDatos(reclamosCache);
+
     mostrarMensaje("mensajeAccion", `🗑️ Reclamo ${id} eliminado exitosamente.`, "exito");
     actualizarSiguienteId();
     renderizarBarraCarpetas();
@@ -3468,55 +3540,89 @@ async function ejecutarEliminacion() {
     actualizarGraficas();
 }
 
-async function pedirConfirmacionLimpiarTodo() {
+function pedirConfirmacionLimpiarTodo() {
     if (!usuarioActual || usuarioActual.rol !== "admin") {
-        alert("Acceso denegado. Solo el Administrador puede borrar todo el historial.");
+        mostrarMensaje("mensajeAccion", "❌ Acceso denegado. Solo el Administrador puede borrar todo el historial.", "error");
         return;
     }
 
-    const confirmacion1 = confirm("⚠️ ADVERTENCIA CRÍTICA:\n\n¿Seguro que desea eliminar TODO el historial de reclamos?\n\nEsta acción borrará permanentemente todos los registros y NO se puede deshacer.");
-    if (!confirmacion1) return;
+    const input = document.getElementById("inputConfirmarLimpiarTodo");
+    const err = document.getElementById("errorLimpiarTodo");
+    if (input) input.value = "";
+    if (err) err.textContent = "";
+    const modal = document.getElementById("modalLimpiarTodo");
+    if (modal) {
+        modal.classList.add("activo");
+        if (input) setTimeout(() => input.focus(), 80);
+    }
+}
 
-    const confirmacion2 = prompt("⚠️ CONFIRMACIÓN FINAL OBLIGATORIA:\n\nPara borrar todo el historial de reclamos permanentemente, escriba la frase:\nELIMINAR TODO");
-    if (confirmacion2 !== "ELIMINAR TODO") {
-        alert("Operación cancelada. La frase no coincide.");
+function cerrarModalLimpiarTodo() {
+    const modal = document.getElementById("modalLimpiarTodo");
+    if (modal) modal.classList.remove("activo");
+}
+
+async function confirmarLimpiarTodoModal() {
+    if (!usuarioActual || usuarioActual.rol !== "admin") {
+        cerrarModalLimpiarTodo();
         return;
     }
-
+    const input = document.getElementById("inputConfirmarLimpiarTodo");
+    const err = document.getElementById("errorLimpiarTodo");
+    const valor = (input ? input.value : "").trim();
+    if (valor !== "ELIMINAR TODO") {
+        if (err) err.textContent = "❌ Debe escribir exactamente ELIMINAR TODO para confirmar.";
+        return;
+    }
+    cerrarModalLimpiarTodo();
     await ejecutarLimpiarTodo();
 }
 
 async function ejecutarLimpiarTodo() {
-    (reclamosCache || []).forEach(r => {
-        if (r.id) idsEliminados.add(String(r.id).trim().toLowerCase());
-        if (r.voucherNumber) idsEliminados.add(String(r.voucherNumber).trim().toLowerCase());
-    });
-    localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
-
-    try {
-        await fetch("/api/records", { method: "DELETE" });
-    } catch (e) {
-        console.warn("Error backend limpiar todo:", e);
+    if (!usuarioActual || usuarioActual.rol !== "admin") {
+        mostrarMensaje("mensajeAccion", "❌ Acceso denegado. Solo el Administrador puede borrar todo el historial.", "error");
+        return;
     }
 
+    guardandoEnCurso = true;
+    ultimoGuardadoLocalMs = Date.now();
+
     try {
-        fetch(WEB_APP_URL, {
-            method: "POST",
-            mode: "no-cors",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "limpiarTodo", hoja: "RECLAMOS" })
-        }).catch(err => console.warn("Google Sheets sync limpiar todo:", err));
-    } catch (e) {}
+        (reclamosCache || []).forEach(r => {
+            if (r.id) idsEliminados.add(String(r.id).trim().toLowerCase());
+            if (r.voucherNumber) idsEliminados.add(String(r.voucherNumber).trim().toLowerCase());
+        });
+        localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
 
-    reclamosCache = [];
-    idsConocidos.clear();
-    localStorage.removeItem("myg_reclamos_backup");
+        try {
+            await fetch("/api/records", { method: "DELETE" });
+        } catch (e) {
+            console.warn("Error backend limpiar todo:", e);
+        }
 
-    mostrarMensaje("mensajeAccion", "🗑️ Todo el historial de reclamos ha sido eliminado exitosamente.", "exito");
-    actualizarSiguienteId();
-    renderizarBarraCarpetas();
-    renderizarTabla();
-    actualizarGraficas();
+        try {
+            fetch(WEB_APP_URL, {
+                method: "POST",
+                mode: "no-cors",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "limpiarTodo", hoja: "RECLAMOS" })
+            }).catch(err => console.warn("Google Sheets sync limpiar todo:", err));
+        } catch (e) {}
+
+        reclamosCache = [];
+        idsConocidos.clear();
+        ultimoGuardadoLocalMs = Date.now();
+        hashDatosPrevios = calcularHashDatos(reclamosCache);
+        localStorage.setItem("myg_reclamos_backup", JSON.stringify([]));
+
+        mostrarMensaje("mensajeAccion", "🗑️ Todo el historial de reclamos ha sido eliminado exitosamente.", "exito");
+        actualizarSiguienteId();
+        renderizarBarraCarpetas();
+        renderizarTabla();
+        actualizarGraficas();
+    } finally {
+        guardandoEnCurso = false;
+    }
 }
 
 function mostrarMensaje(idElemento, texto, tipo) {
@@ -3664,11 +3770,9 @@ function cerrarModalDetalle() {
 // -------------------------------------------------------------
 function obtenerReclamoActivoOPrimero() {
     let lista = reclamosCache || [];
-    if (usuarioActual && usuarioActual.rol === "ruta") {
-        lista = lista.filter(r => r.ruta === usuarioActual.ruta);
-    } else if (carpetaActiva && carpetaActiva !== "TODAS") {
-        const cNorm = normalizarRuta(carpetaActiva);
-        lista = lista.filter(r => normalizarRuta(r.ruta) === cNorm);
+    if (carpetaActiva && carpetaActiva !== "TODAS") {
+        const cNorm = normalizarARutaId(carpetaActiva, "");
+        lista = lista.filter(r => normalizarARutaId(r.ruta, r.vendedor) === cNorm);
     }
     return (lista && lista.length > 0) ? lista[0] : null;
 }
@@ -3734,24 +3838,187 @@ function verDetalleDelFormulario() {
         if (primero) {
             verDetalle(primero.id);
         } else {
-            alert("Para ver el detalle, ingrese los datos del reclamo en el formulario o haga clic en '👁️ Ver Detalle' en cualquier reclamo de la tabla.");
+            mostrarMensaje("mensajeAccion", "Para ver el detalle, ingrese los datos en el formulario o haga clic en '👁️ Ver Detalle' en cualquier reclamo de la tabla.", "error");
         }
     }
 }
 
 function imprimirReporteReclamo(id) {
-    verDetalle(id);
-    document.body.classList.add("imprimiendo-reclamo");
-    setTimeout(() => {
-        window.print();
-    }, 250);
+    const r = (typeof id === 'object' && id !== null) 
+        ? id 
+        : reclamosCache.find(x => sonElMismoReclamo(x.id, id) || sonElMismoReclamo(x.voucherNumber, id));
+
+    if (!r) {
+        mostrarMensaje("mensajeAccion", "❌ No se encontró el registro para imprimir.", "error");
+        return;
+    }
+
+    // Detección de dispositivo móvil o entorno embebido
+    const esMovil = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (window.innerWidth < 768);
+
+    if (esMovil) {
+        // 📱 EN CELULARES: Impresión directa sin popup para evitar bloqueadores de ventanas emergentes
+        verDetalle(r);
+        document.body.classList.add("imprimiendo-reclamo");
+        setTimeout(() => {
+            window.print();
+        }, 300);
+    } else {
+        // 💻 EN COMPUTADORA: Intenta abrir vista limpia o imprime directamente
+        try {
+            const ventana = window.open('', '_blank', 'width=850,height=950');
+            if (ventana && !ventana.closed) {
+                const html = generarHtmlImpresionLimpio(r);
+                ventana.document.open();
+                ventana.document.write(html);
+                ventana.document.close();
+                return;
+            }
+        } catch (e) {
+            console.warn("Popup bloqueado o no disponible, usando impresión directa:", e);
+        }
+
+        // Si la ventana emergente fue bloqueada por el navegador:
+        verDetalle(r);
+        document.body.classList.add("imprimiendo-reclamo");
+        setTimeout(() => {
+            window.print();
+        }, 250);
+    }
+}
+
+function generarHtmlImpresionLimpio(r) {
+    const fotoHtml = (r.photo || r.foto) 
+        ? `<div class="campo completo" style="text-align:center; padding:8px;">
+            <strong style="color:#0F52BA; font-size:11px; display:block; margin-bottom:4px;">📷 Foto del Producto con Falla:</strong>
+            <img src="${r.photo || r.foto}" style="max-height:160px; max-width:100%; border-radius:6px; object-fit:contain; border:1px solid #cbd5e1;">
+          </div>` 
+        : "";
+
+    const firmaVendedorHtml = (r.firmaVendedor && String(r.firmaVendedor).startsWith('data:image'))
+        ? `<img src="${r.firmaVendedor}" style="max-height:55px; max-width:160px; object-fit:contain; margin-bottom:3px;"><br>`
+        : `<div style="height:45px;"></div>`;
+
+    const firmaClienteHtml = (r.firmaCliente && String(r.firmaCliente).startsWith('data:image'))
+        ? `<img src="${r.firmaCliente}" style="max-height:55px; max-width:160px; object-fit:contain; margin-bottom:3px;"><br>`
+        : `<div style="height:45px;"></div>`;
+
+    return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Reporte de Reclamo - ${r.id || ""}</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    body { background: #FFFFFF; color: #1e293b; padding: 15px; font-size: 12px; line-height: 1.4; }
+    .reporte-contenedor { max-width: 800px; margin: 0 auto; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 16px; background: #FFFFFF; }
+    .cabecera { display: flex; align-items: center; justify-content: space-between; background: linear-gradient(135deg, #0F52BA 0%, #1565C0 100%); color: white; padding: 12px 18px; border-radius: 8px; margin-bottom: 12px; }
+    .cabecera-izq { display: flex; align-items: center; gap: 12px; }
+    .cabecera-logo { width: 50px; height: 50px; background: white; border-radius: 8px; padding: 4px; object-fit: contain; }
+    .cabecera-titulo { font-size: 17px; font-weight: 800; }
+    .cabecera-sub { font-size: 11px; opacity: 0.92; }
+    .cabecera-der { text-align: right; }
+    .badge-correlativo { font-size: 18px; font-weight: 900; color: #FFD54F; background: rgba(0,0,0,0.3); padding: 4px 12px; border-radius: 6px; display: inline-block; margin-top: 3px; }
+    .grid-datos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .campo { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; font-size: 12px; display: flex; flex-direction: column; justify-content: center; }
+    .campo.completo { grid-column: span 2; }
+    .campo strong { color: #0F52BA; font-size: 10.5px; text-transform: uppercase; margin-bottom: 2px; font-weight: 800; }
+    .campo span { color: #0f172a; font-weight: 700; font-size: 13px; }
+    .destacado-azul { background: #eff6ff !important; border-color: #93c5fd !important; }
+    .seccion-tipos { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; }
+    .tipos-fila { display: flex; gap: 16px; margin-top: 4px; font-weight: 700; }
+    .tipo-item { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; font-size: 12px; border: 1px solid #cbd5e1; background: white; }
+    .tipo-item.activo { border-color: #0F52BA; background: #eff6ff; color: #0F52BA; }
+    .seccion-estados { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+    .estados-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 4px; text-align: center; font-size: 11px; font-weight: 700; }
+    .estado-box { padding: 6px 4px; border-radius: 6px; border: 1px solid #cbd5e1; background: white; color: #64748b; }
+    .estado-box.activo-verde { background: #ecfdf5; border-color: #10b981; color: #047857; }
+    .estado-box.activo-rojo { background: #fef2f2; border-color: #ef4444; color: #b91c1c; }
+    .estado-box.activo-naranja { background: #fff7ed; border-color: #f97316; color: #c2410c; }
+    .estado-box.activo-azul { background: #eff6ff; border-color: #3b82f6; color: #1d4ed8; }
+    .seccion-firmas { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 12px; margin-top: 10px; }
+    .firmas-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; text-align: center; }
+    .firma-caja { border-top: 1.5px solid #64748b; padding-top: 6px; min-height: 80px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+    .firma-caja span { font-size: 11px; font-weight: 800; color: #334155; text-transform: uppercase; }
+    @media print { body { padding: 0; } .reporte-contenedor { border: none; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="reporte-contenedor">
+    <div class="cabecera">
+      <div class="cabecera-izq">
+        <img src="${LOGO_URL}" class="cabecera-logo" alt="Logo MYG" onerror="this.src='https://drive.google.com/uc?id=1lgJvo_v5BIBLsgGZIGpgjGtfMZKEC474';">
+        <div>
+          <div class="cabecera-titulo">Sistema de Reclamos MYG</div>
+          <div class="cabecera-sub">Comprobante de Control de Cambios y Reclamos</div>
+        </div>
+      </div>
+      <div class="cabecera-der">
+        <div style="font-size:10px; opacity:0.9;">N° RECLAMO</div>
+        <div class="badge-correlativo">${r.id || "-"}</div>
+      </div>
+    </div>
+
+    <div class="grid-datos">
+      <div class="campo"><strong>ID Reclamo:</strong><span>${r.id || "-"}</span></div>
+      <div class="campo"><strong>Fecha y Hora:</strong><span>${r.fecha || "-"} ${r.hora || ""}</span></div>
+      <div class="campo"><strong>Ruta:</strong><span>${r.ruta || "-"}</span></div>
+      <div class="campo"><strong>Vendedor:</strong><span>${r.vendedor || "-"}</span></div>
+      <div class="campo"><strong>Nombre del Cliente:</strong><span>${r.cliente || "-"}</span></div>
+      <div class="campo destacado-azul"><strong>📞 Teléfono:</strong><span style="color:#0F52BA; font-size:14px;">${r.telefono || "-"}</span></div>
+      <div class="campo completo"><strong>📍 Dirección del Cliente:</strong><span>${r.direccion || "-"}</span></div>
+      <div class="campo"><strong>N° Factura:</strong><span>${r.factura || "-"}</span></div>
+      <div class="campo"><strong>Cantidad:</strong><span>${r.cantidad || 1} unidad(es)</span></div>
+      <div class="campo completo"><strong>Producto con Falla:</strong><span>${r.producto || "-"}</span></div>
+      <div class="campo completo"><strong>Motivo del Reclamo:</strong><span>${r.motivo || "-"}</span></div>
+      ${fotoHtml}
+    </div>
+
+    <div class="seccion-tipos">
+      <strong style="color:#0F52BA; font-size:10.5px; text-transform:uppercase;">🏷️ Tipo de Solicitud:</strong>
+      <div class="tipos-fila">
+        <div class="tipo-item ${r.cambio ? 'activo' : ''}">${r.cambio ? '☑️' : '⬜'} 🔄 Cambio</div>
+        <div class="tipo-item ${r.devolucion ? 'activo' : ''}">${r.devolucion ? '☑️' : '⬜'} ↩️ Devolución</div>
+        <div class="tipo-item ${r.reparacion ? 'activo' : ''}">${r.reparacion ? '☑️' : '⬜'} 🛠️ Reparación</div>
+      </div>
+    </div>
+
+    <div class="seccion-estados">
+      <strong style="color:#0F52BA; font-size:10.5px; text-transform:uppercase;">📋 Estados del Proceso:</strong>
+      <div class="estados-grid">
+        <div class="estado-box ${r.procesoAceptado ? 'activo-verde' : ''}">${r.procesoAceptado ? '☑️' : '⬜'} Aceptado</div>
+        <div class="estado-box ${r.procesoRechazado ? 'activo-rojo' : ''}">${r.procesoRechazado ? '☑️' : '⬜'} Rechazado</div>
+        <div class="estado-box ${r.enProcesoEntrega ? 'activo-naranja' : ''}">${r.enProcesoEntrega ? '☑️' : '⬜'} En Proceso</div>
+        <div class="estado-box ${r.cambioEntregado ? 'activo-azul' : ''}">${r.cambioEntregado ? '☑️' : '⬜'} Entregado</div>
+      </div>
+    </div>
+
+    <div class="seccion-firmas">
+      <div class="firmas-grid">
+        <div class="firma-caja">${firmaClienteHtml}<span>Firma del Cliente</span></div>
+        <div class="firma-caja">${firmaVendedorHtml}<span>Firma del Vendedor</span></div>
+        <div class="firma-caja"><div style="height:45px;"></div><span>Firma del Administrador</span></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.onload = function() {
+      setTimeout(function() { window.print(); }, 350);
+    };
+  <\/script>
+</body>
+</html>`;
 }
 
 function imprimirReporteActual() {
-    document.body.classList.add("imprimiendo-reclamo");
-    setTimeout(() => {
-        window.print();
-    }, 150);
+    const primero = obtenerReclamoActivoOPrimero();
+    if (primero) {
+        imprimirReporteReclamo(primero.id);
+    } else {
+        imprimirReporteFormulario();
+    }
 }
 
 function imprimirReporteFormulario() {
@@ -4000,10 +4267,7 @@ function actualizarGraficas() {
     if (!window.Chart) return;
 
     let datosGraficas = reclamosCache || [];
-    if (usuarioActual && usuarioActual.rol === "ruta") {
-        const miRuta = normalizarARutaId(usuarioActual.ruta, usuarioActual.vendedor);
-        datosGraficas = (reclamosCache || []).filter(r => normalizarARutaId(r.ruta, r.vendedor) === miRuta);
-    } else if (usuarioActual && usuarioActual.rol === "admin" && carpetaActiva && carpetaActiva !== "TODAS") {
+    if (carpetaActiva && carpetaActiva !== "TODAS") {
         const carpetaFiltro = normalizarARutaId(carpetaActiva, "");
         datosGraficas = (reclamosCache || []).filter(r => normalizarARutaId(r.ruta, r.vendedor) === carpetaFiltro);
     }
@@ -4169,12 +4433,7 @@ async function copiarCodigoAppsScript() {
     }
 }
 
-// ⚡ TIEMPO REAL: Recargar datos automáticamente cada 3 segundos
-setInterval(() => {
-    if (typeof cargarDatos === "function") {
-        cargarDatos();
-    }
-}, 3000);
+// Sincronización en tiempo real manejada por temporizadorRefresco en iniciarSesion()
 </script>
 
 </body>

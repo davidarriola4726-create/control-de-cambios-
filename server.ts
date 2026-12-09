@@ -27,6 +27,8 @@ if (!fs.existsSync(deletedFile)) {
   fs.writeFileSync(deletedFile, JSON.stringify([], null, 2), 'utf8');
 }
 
+const sequenceFile = path.join(dataDir, 'sequence.json');
+
 function getDeletedIds(): Set<string> {
   try {
     if (fs.existsSync(deletedFile)) {
@@ -70,6 +72,52 @@ function sonElMismoReclamo(idA: any, idB: any): boolean {
   const nb = extraerNumeroReclamo(idB);
   if (na > 0 && nb > 0 && na === nb) return true;
   return false;
+}
+
+function getLastSequence(claims?: any[], deletedIds?: Set<string>): number {
+  let maxNum = 0;
+  try {
+    if (fs.existsSync(sequenceFile)) {
+      const parsed = JSON.parse(fs.readFileSync(sequenceFile, 'utf8'));
+      if (parsed && typeof parsed.lastSeq === 'number' && !isNaN(parsed.lastSeq)) {
+        maxNum = Math.max(maxNum, parsed.lastSeq);
+      }
+    }
+  } catch (e) {}
+
+  const list = claims || (() => {
+    try {
+      const raw = fs.readFileSync(claimsFile, 'utf8');
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  })();
+  for (const c of list) {
+    const n = Math.max(extraerNumeroReclamo(c?.id), extraerNumeroReclamo(c?.voucherNumber), extraerNumeroReclamo(c?.idReclamo));
+    if (n > maxNum) maxNum = n;
+  }
+
+  const del = deletedIds || getDeletedIds();
+  for (const d of del) {
+    const n = extraerNumeroReclamo(d);
+    if (n > maxNum) maxNum = n;
+  }
+
+  return maxNum;
+}
+
+function saveLastSequence(seq: number) {
+  try {
+    const current = getLastSequence();
+    const finalSeq = Math.max(current, seq);
+    fs.writeFileSync(sequenceFile, JSON.stringify({ lastSeq: finalSeq }, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Error saving sequence:', err);
+  }
+}
+
+function formatearIdSecuencial(num: number): string {
+  return 'N° ' + String(num).padStart(5, '0');
 }
 
 const VENDEDORES_POR_RUTA: Record<string, string> = {
@@ -415,8 +463,16 @@ app.get('/api/records', (req, res) => {
   res.json(claims);
 });
 
+app.get('/api/next-id', (req, res) => {
+  const claims = getClaims();
+  const deletedIds = getDeletedIds();
+  const nextSeq = getLastSequence(claims, deletedIds) + 1;
+  res.json({ nextSeq, nextId: formatearIdSecuencial(nextSeq) });
+});
+
 app.post('/api/records', (req, res) => {
   let claims = getClaims();
+  const deletedIds = getDeletedIds();
   const record = req.body;
   if (!esReclamoValido(record)) {
     return res.status(400).json({ error: "Reclamo inválido: requiere cliente, producto o factura" });
@@ -430,14 +486,38 @@ app.post('/api/records', (req, res) => {
   record.ruta = rutaCanon;
   record.vendedor = vendedorCanon;
 
-  if (!record.id) {
-    record.id = 'N° ' + String(claims.length + 1).padStart(5, '0');
+  const esEdicionExplicita = record.esEdicion === true || record.action === 'actualizar';
+  let existingIdx = -1;
+  if (record.id) {
+    existingIdx = claims.findIndex((c: any) => {
+      return sonElMismoReclamo(c.id, record.id) || sonElMismoReclamo(c.voucherNumber, record.id);
+    });
   }
 
-  // Buscar si ya existe por ID o número para ACTUALIZAR en vez de duplicar
-  const existingIdx = claims.findIndex((c: any) => {
-    return sonElMismoReclamo(c.id, record.id) || sonElMismoReclamo(c.voucherNumber, record.id);
-  });
+  // Para nuevos registros: garantizar que el ID sea automático, secuencial y nunca repetido
+  if (!esEdicionExplicita) {
+    const reqNum = extraerNumeroReclamo(record.id || record.idReclamo || record.voucherNumber);
+    const yaExisteEnClaims = existingIdx !== -1;
+    const fueEliminado = reqNum > 0 && Array.from(deletedIds).some(d => extraerNumeroReclamo(d) === reqNum);
+    const maxActual = getLastSequence(claims, deletedIds);
+
+    if (!record.id || yaExisteEnClaims || fueEliminado || reqNum <= 0) {
+      const nextNum = maxActual + 1;
+      const nuevoId = formatearIdSecuencial(nextNum);
+      record.id = nuevoId;
+      record.idReclamo = nuevoId;
+      record.voucherNumber = nuevoId;
+      existingIdx = -1;
+      saveLastSequence(nextNum);
+    } else {
+      const normalizedId = formatearIdSecuencial(reqNum);
+      record.id = normalizedId;
+      record.idReclamo = normalizedId;
+      record.voucherNumber = normalizedId;
+      saveLastSequence(Math.max(maxActual, reqNum));
+    }
+  }
+  delete record.esEdicion;
 
   const direccion = String(record.direccion || record.direccionCliente || record.clientAddress || "").trim();
   const rawCant = record.cantidad ?? record.cantidadProducto ?? record.quantity ?? 1;
