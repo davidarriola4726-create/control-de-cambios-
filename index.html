@@ -1606,6 +1606,8 @@ let fechaHoraEntregaModal = "";
 let guardandoEnCurso = false;
 let ultimoGuardadoLocalMs = 0;
 let ultimoSeqServidor = 0;
+let primeraCargaCompleta = false;
+let firebaseConectado = false;
 
 // Instancias de Chart.js
 let chartRutasInstancia = null;
@@ -1764,11 +1766,12 @@ function iniciarSesion() {
     // Configurar permisos de los 5 checkboxes en el formulario
     aplicarPermisosCheckboxesForm();
 
+    primeraCargaCompleta = false;
     establecerFechaHoraActual();
     renderizarBarraCarpetas();
     cargarReclamos(true);
 
-    // Sincronización continua cada 3 segundos (tiempo real obligatorio)
+    // Sincronización continua cada 3 segundos + listener en tiempo real de Firebase
     if (temporizadorRefresco) clearInterval(temporizadorRefresco);
     temporizadorRefresco = setInterval(() => cargarDatos(), 3000);
 }
@@ -1814,6 +1817,7 @@ function aplicarPermisosCheckboxesForm() {
 
 function cerrarSesion() {
     usuarioActual = null;
+    primeraCargaCompleta = false;
     reclamosCache = [];
     idsConocidos.clear();
     if (temporizadorRefresco) clearInterval(temporizadorRefresco);
@@ -2144,17 +2148,325 @@ function calcularHashDatos(lista) {
     })));
 }
 
+// -------------------------------------------------------------
+// 🔥 FIREBASE REALTIME DATABASE — HELPERS Y SINCRONIZACIÓN EN VIVO
+// -------------------------------------------------------------
+function conTimeout(promesa, ms = 6000) {
+    return Promise.race([
+        promesa,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Tiempo de espera Firebase agotado")), ms))
+    ]);
+}
+
+function obtenerClaveFirebase(id) {
+    const num = extraerNumeroCorrelativo(id);
+    if (num > 0) {
+        return "rec_" + String(num).padStart(5, "0");
+    }
+    return String(id || ("rec_" + Date.now()))
+        .replace(/[.#$\[\]/]/g, "_")
+        .replace(/\s+/g, "_");
+}
+
+function limpiarParaFirebase(obj) {
+    if (!obj || typeof obj !== "object") return obj;
+    const limpio = {};
+    Object.keys(obj).forEach(k => {
+        const val = obj[k];
+        if (val !== undefined && typeof val !== "function") {
+            limpio[k] = val;
+        }
+    });
+    return limpio;
+}
+
+function extraerListaFirebase(val) {
+    if (!val) return [];
+    if (Array.isArray(val)) return val.filter(Boolean);
+    if (typeof val === "object") return Object.values(val).filter(Boolean);
+    return [];
+}
+
+function iniciarListenerFirebase() {
+    if (!window.firebaseDb || !window.fbReclamosRef || window._fbListenersActivos) return;
+    window._fbListenersActivos = true;
+
+    try {
+        window.firebaseDb.ref(".info/connected").on("value", snap => {
+            firebaseConectado = Boolean(snap.val());
+            const textoSincro = document.getElementById("textoSincro");
+            const indicador = document.getElementById("indicadorSincro");
+            if (firebaseConectado) {
+                if (textoSincro) textoSincro.textContent = "Firebase En Línea";
+                if (indicador && indicador.querySelector(".punto-verde")) {
+                    indicador.querySelector(".punto-verde").style.background = "#00e676";
+                }
+            }
+        });
+    } catch (e) {}
+
+    try {
+        window.fbEliminadosRef.on("value", snap => {
+            const val = snap.val();
+            if (!val) return;
+            const arr = Array.isArray(val) ? val : Object.values(val);
+            arr.forEach(x => {
+                if (x) idsEliminados.add(String(x).trim().toLowerCase());
+            });
+            try {
+                localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
+            } catch (e) {}
+            actualizarSiguienteId();
+        });
+    } catch (e) {}
+
+    try {
+        window.fbSecuenciaRef.on("value", snap => {
+            const seqVal = Number(snap.val() || 0);
+            if (!isNaN(seqVal) && seqVal >= ultimoSeqServidor) {
+                ultimoSeqServidor = seqVal + 1;
+                actualizarSiguienteId();
+            }
+        });
+    } catch (e) {}
+
+    try {
+        window.fbReclamosRef.on("value", snap => {
+            if (!usuarioActual || !primeraCargaCompleta || guardandoEnCurso) return;
+            if (Date.now() - ultimoGuardadoLocalMs < 2000) return;
+
+            const rawVal = snap.val();
+            const lista = extraerListaFirebase(rawVal)
+                .map((item, idx) => normalizarReclamo(item, idx))
+                .filter(Boolean)
+                .filter(r => {
+                    const idNorm = String(r.id || "").trim().toLowerCase();
+                    const vnNorm = String(r.voucherNumber || "").trim().toLowerCase();
+                    return !idsEliminados.has(idNorm) && !idsEliminados.has(vnNorm);
+                });
+
+            procesarDatosRecibidos(lista, false);
+        }, err => {
+            console.warn("Firebase listener reclamos:", err);
+        });
+    } catch (e) {}
+}
+
+async function reservarSiguienteIdFirebase(baseMin = 0) {
+    let maxBase = baseMin || 0;
+    (reclamosCache || []).forEach(r => {
+        const n = Math.max(
+            extraerNumeroCorrelativo(r.id),
+            extraerNumeroCorrelativo(r.idReclamo),
+            extraerNumeroCorrelativo(r.voucherNumber)
+        );
+        if (n > maxBase) maxBase = n;
+    });
+    if (idsEliminados && idsEliminados.size > 0) {
+        idsEliminados.forEach(d => {
+            const n = extraerNumeroCorrelativo(d);
+            if (n > maxBase) maxBase = n;
+        });
+    }
+    if (ultimoSeqServidor > 1 && (ultimoSeqServidor - 1) > maxBase) {
+        maxBase = ultimoSeqServidor - 1;
+    }
+
+    if (!window.fbSecuenciaRef) return null;
+    try {
+        const res = await conTimeout(
+            window.fbSecuenciaRef.transaction(curr => {
+                const actual = (typeof curr === "number" && !isNaN(curr)) ? curr : 0;
+                return Math.max(actual, maxBase) + 1;
+            }),
+            5000
+        );
+        if (res && res.committed && res.snapshot) {
+            const seq = Number(res.snapshot.val());
+            if (!isNaN(seq) && seq > 0) {
+                ultimoSeqServidor = Math.max(ultimoSeqServidor, seq + 1);
+                return seq;
+            }
+        }
+    } catch (e) {
+        console.warn("Firebase sequence transaction fallback:", e);
+    }
+    return null;
+}
+
+async function guardarRegistroEnFirebase(registro, seqMinimo = 0) {
+    if (!window.fbReclamosRef || !registro || !registro.id) return false;
+    try {
+        const clave = obtenerClaveFirebase(registro.id);
+        await conTimeout(window.fbReclamosRef.child(clave).set(limpiarParaFirebase(registro)), 6000);
+        const seq = Math.max(seqMinimo || 0, extraerNumeroCorrelativo(registro.id));
+        if (window.fbMetaRef) {
+            await conTimeout(
+                window.fbMetaRef.child("initialized").set(true),
+                4000
+            );
+            if (seq > 0 && window.fbSecuenciaRef) {
+                await conTimeout(
+                    window.fbSecuenciaRef.transaction(curr => Math.max(Number(curr) || 0, seq)),
+                    4000
+                );
+            }
+        }
+        firebaseConectado = true;
+        return true;
+    } catch (e) {
+        console.warn("Error guardando en Firebase Realtime Database:", e);
+        return false;
+    }
+}
+
+async function eliminarRegistroEnFirebase(id) {
+    if (!window.fbReclamosRef || !id) return false;
+    try {
+        const clave = obtenerClaveFirebase(id);
+        const idNorm = String(id).trim().toLowerCase();
+        const num = extraerNumeroCorrelativo(id);
+
+        if (window.fbEliminadosRef) {
+            await conTimeout(window.fbEliminadosRef.child(clave).set(idNorm), 5000);
+        }
+        if (num > 0 && window.fbSecuenciaRef) {
+            await conTimeout(
+                window.fbSecuenciaRef.transaction(curr => Math.max(Number(curr) || 0, num)),
+                4000
+            );
+        }
+        await conTimeout(window.fbReclamosRef.child(clave).remove(), 5000);
+
+        // Limpiar cualquier clave alternativa que corresponda al mismo reclamo
+        const snap = await conTimeout(window.fbReclamosRef.once("value"), 5000);
+        const obj = snap.val();
+        if (obj && typeof obj === "object") {
+            const promesas = [];
+            Object.entries(obj).forEach(([k, v]) => {
+                if (v && (sonElMismoReclamo(v.id, id) || sonElMismoReclamo(v.voucherNumber, id))) {
+                    promesas.push(window.fbReclamosRef.child(k).remove());
+                }
+            });
+            if (promesas.length > 0) await Promise.all(promesas);
+        }
+        return true;
+    } catch (e) {
+        console.warn("Error eliminando en Firebase Realtime Database:", e);
+        return false;
+    }
+}
+
+async function limpiarTodoEnFirebase(listaIdsBorrados = [], maxSeq = 0) {
+    if (!window.fbReclamosRef) return false;
+    try {
+        if (window.fbEliminadosRef && listaIdsBorrados.length > 0) {
+            const updatesDel = {};
+            listaIdsBorrados.forEach(rawId => {
+                const k = obtenerClaveFirebase(rawId);
+                updatesDel[k] = String(rawId).trim().toLowerCase();
+            });
+            await conTimeout(window.fbEliminadosRef.update(updatesDel), 5000);
+        }
+        if (window.fbMetaRef) {
+            await conTimeout(window.fbMetaRef.child("initialized").set(true), 4000);
+        }
+        if (maxSeq > 0 && window.fbSecuenciaRef) {
+            await conTimeout(
+                window.fbSecuenciaRef.transaction(curr => Math.max(Number(curr) || 0, maxSeq)),
+                4000
+            );
+        }
+        await conTimeout(window.fbReclamosRef.remove(), 6000);
+        return true;
+    } catch (e) {
+        console.warn("Error limpiando Firebase Realtime Database:", e);
+        return false;
+    }
+}
+
 async function obtenerDatosFrescos() {
     let datos = [];
+    let obtuveDatosFirebase = false;
     let obtuveDatosServidor = false;
 
-    // Sincronizar lista de eliminados y secuencia desde servidor
+    // 1. Sincronizar lista de eliminados y secuencia desde Firebase Realtime Database
+    if (window.firebaseDb && window.fbReclamosRef) {
+        try {
+            const [snapRec, snapDel, snapMeta] = await conTimeout(
+                Promise.all([
+                    window.fbReclamosRef.once("value"),
+                    window.fbEliminadosRef ? window.fbEliminadosRef.once("value") : Promise.resolve(null),
+                    window.fbMetaRef ? window.fbMetaRef.once("value") : Promise.resolve(null)
+                ]),
+                6000
+            );
+
+            if (snapDel && snapDel.val()) {
+                const valDel = snapDel.val();
+                const arrDel = Array.isArray(valDel) ? valDel : Object.values(valDel);
+                arrDel.forEach(x => {
+                    if (x) idsEliminados.add(String(x).trim().toLowerCase());
+                });
+                localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
+            }
+
+            const metaVal = snapMeta ? (snapMeta.val() || {}) : {};
+            const fbSeq = Number(metaVal.lastSeq || 0);
+            if (!isNaN(fbSeq) && fbSeq >= ultimoSeqServidor) {
+                ultimoSeqServidor = fbSeq + 1;
+            }
+
+            const fbLista = extraerListaFirebase(snapRec.val())
+                .map((item, idx) => normalizarReclamo(item, idx))
+                .filter(Boolean);
+
+            if (fbLista.length > 0 || metaVal.initialized === true) {
+                datos = fbLista;
+                obtuveDatosFirebase = true;
+                firebaseConectado = true;
+            } else {
+                // Primera vez que se conecta Firebase: intentar migrar registros existentes desde /api/records
+                try {
+                    const respInit = await fetch("/api/records", { cache: "no-store" });
+                    if (respInit.ok) {
+                        const arrInit = await respInit.json();
+                        if (Array.isArray(arrInit) && arrInit.length > 0) {
+                            const migrados = arrInit.map((item, idx) => normalizarReclamo(item, idx)).filter(Boolean);
+                            let maxMigrado = fbSeq;
+                            const loteFb = {};
+                            migrados.forEach(m => {
+                                const idNorm = String(m.id || "").trim().toLowerCase();
+                                if (idsEliminados.has(idNorm)) return;
+                                loteFb[obtenerClaveFirebase(m.id)] = limpiarParaFirebase(m);
+                                const num = extraerNumeroCorrelativo(m.id);
+                                if (num > maxMigrado) maxMigrado = num;
+                            });
+                            if (Object.keys(loteFb).length > 0) {
+                                await conTimeout(window.fbReclamosRef.update(loteFb), 6000);
+                            }
+                            if (window.fbMetaRef) {
+                                await conTimeout(window.fbMetaRef.update({ initialized: true, lastSeq: maxMigrado }), 4000);
+                            }
+                            datos = migrados;
+                            obtuveDatosFirebase = true;
+                            firebaseConectado = true;
+                        }
+                    }
+                } catch (eMig) {}
+            }
+        } catch (errFb) {
+            console.warn("Lectura Firebase Realtime Database en espera/fallback:", errFb);
+        }
+    }
+
+    // 2. Sincronizar respaldo con el servidor local (/api/deleted-ids, /api/next-id, /api/records)
     try {
         const respDel = await fetch("/api/deleted-ids", { cache: "no-store" });
         if (respDel.ok) {
             const arrDel = await respDel.json();
             if (Array.isArray(arrDel)) {
-                idsEliminados = new Set(arrDel.map(x => String(x).trim().toLowerCase()));
+                arrDel.forEach(x => idsEliminados.add(String(x).trim().toLowerCase()));
                 localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
             }
         }
@@ -2164,55 +2476,29 @@ async function obtenerDatosFrescos() {
         const respSeq = await fetch("/api/next-id", { cache: "no-store" });
         if (respSeq.ok) {
             const seqJson = await respSeq.json();
-            if (seqJson && typeof seqJson.nextSeq === "number") {
+            if (seqJson && typeof seqJson.nextSeq === "number" && seqJson.nextSeq > ultimoSeqServidor) {
                 ultimoSeqServidor = seqJson.nextSeq;
             }
         }
     } catch (e) {}
 
-    // 1. Lectura autoritativa desde el backend local persistente (/api/records -> data/claims.json)
-    try {
-        const resp = await fetch("/api/records", { cache: "no-store" });
-        if (resp.ok) {
-            const arr = await resp.json();
-            if (Array.isArray(arr)) {
-                datos = arr.map((item, idx) => normalizarReclamo(item, idx)).filter(Boolean);
-                obtuveDatosServidor = true;
-            }
-        }
-    } catch (err) {
-        console.warn("Fallo lectura /api/records:", err);
-    }
-
-    // 2. Consulta adicional a Google Apps Script (si devuelve JSON válido, combinar sin perder datos locales)
-    try {
-        const respSheets = await fetch(WEB_APP_URL, { cache: "no-store" });
-        if (respSheets.ok) {
-            const rawText = await respSheets.text();
-            if (rawText && (rawText.trim().startsWith('{') || rawText.trim().startsWith('['))) {
-                const resJson = JSON.parse(rawText);
-                const items = Array.isArray(resJson) ? resJson : (resJson.reclamos || resJson.records || resJson.data || []);
-                if (Array.isArray(items) && items.length > 0) {
-                    const sheetsData = items.map((item, idx) => normalizarReclamo(item, idx)).filter(Boolean);
-                    const listaCombinada = [...datos];
-                    sheetsData.forEach(r => {
-                        if (!r || !r.id) return;
-                        const idx = listaCombinada.findIndex(x => sonElMismoReclamo(x.id, r.id) || sonElMismoReclamo(x.voucherNumber, r.id));
-                        if (idx === -1) {
-                            listaCombinada.push(r);
-                        }
-                    });
-                    datos = listaCombinada;
+    if (!obtuveDatosFirebase) {
+        try {
+            const resp = await fetch("/api/records", { cache: "no-store" });
+            if (resp.ok) {
+                const arr = await resp.json();
+                if (Array.isArray(arr)) {
+                    datos = arr.map((item, idx) => normalizarReclamo(item, idx)).filter(Boolean);
                     obtuveDatosServidor = true;
                 }
             }
+        } catch (err) {
+            console.warn("Fallo lectura /api/records:", err);
         }
-    } catch (e) {
-        // Silencioso si Apps Script no expone doGet JSON
     }
 
-    // 3. Fallback a backup en localStorage SOLO si el servidor local no respondió
-    if (!obtuveDatosServidor) {
+    // 3. Fallback a backup en localStorage SOLO si ni Firebase ni el servidor local respondieron
+    if (!obtuveDatosFirebase && !obtuveDatosServidor) {
         const local = localStorage.getItem("myg_reclamos_backup");
         if (local) {
             try {
@@ -2237,17 +2523,20 @@ async function cargarReclamos(esPrimerCarga = false) {
     const textoSincro = document.getElementById("textoSincro");
 
     try {
-        if (textoSincro) textoSincro.textContent = "Sincronizando...";
+        if (textoSincro) textoSincro.textContent = "Conectando Firebase...";
 
         const datos = await obtenerDatosFrescos();
         procesarDatosRecibidos(datos, esPrimerCarga);
+        primeraCargaCompleta = true;
+        iniciarListenerFirebase();
 
-        if (textoSincro) textoSincro.textContent = "Sincronizado (3s)";
+        if (textoSincro) textoSincro.textContent = firebaseConectado ? "Firebase En Línea" : "Sincronizado (3s)";
         if (indicador && indicador.querySelector(".punto-verde")) {
             indicador.querySelector(".punto-verde").style.background = "#00c853";
         }
     } catch (e) {
         console.warn("Error en cargarReclamos:", e);
+        primeraCargaCompleta = true;
         if (textoSincro) textoSincro.textContent = "Local";
         if (indicador && indicador.querySelector(".punto-verde")) {
             indicador.querySelector(".punto-verde").style.background = "#ffab00";
@@ -2276,7 +2565,7 @@ async function sincronizarEnSegundoPlano() {
         }
         if (datos && Array.isArray(datos)) {
             procesarDatosRecibidos(datos, false);
-            if (textoSincro) textoSincro.textContent = "Sincronizado (3s)";
+            if (textoSincro) textoSincro.textContent = firebaseConectado ? "Firebase En Línea" : "Sincronizado (3s)";
             if (indicador && indicador.querySelector(".punto-verde")) {
                 indicador.querySelector(".punto-verde").style.background = "#00e676";
             }
@@ -2872,7 +3161,10 @@ async function guardarEstadosDesdeModal() {
         hashDatosPrevios = calcularHashDatos(reclamosCache);
         try { localStorage.setItem("myg_reclamos_backup", JSON.stringify(reclamosCache)); } catch (e) {}
 
-        // Actualizar en backend local (PUT /api/records/:id)
+        // 1. Guardar estados actualizados en Firebase Realtime Database
+        await guardarRegistroEnFirebase(reclamosCache[index]);
+
+        // 2. Actualizar en backend local (PUT /api/records/:id)
         try {
             await fetch(`/api/records/${encodeURIComponent(id)}`, {
                 method: "PUT",
@@ -3214,12 +3506,34 @@ async function guardarReclamo(datos) {
 
   try {
     let registroFinal = normalizarReclamo(datos) || datos;
+    let seqAsignado = extraerNumeroCorrelativo(registroFinal.id);
 
-    // 1. Guardado permanente en el backend (/api/records -> data/claims.json)
+    // 1. Si es nuevo reclamo, reservar ID secuencial único en Firebase Realtime Database
+    if (!esEdicion) {
+      const seqFb = await reservarSiguienteIdFirebase(seqAsignado > 0 ? seqAsignado - 1 : 0);
+      if (seqFb && seqFb > 0) {
+        const nuevoIdFb = "N° " + String(seqFb).padStart(5, "0");
+        datos.id = nuevoIdFb;
+        datos.idReclamo = nuevoIdFb;
+        datos.voucherNumber = nuevoIdFb;
+        registroFinal = {
+          ...registroFinal,
+          id: nuevoIdFb,
+          idReclamo: nuevoIdFb,
+          voucherNumber: nuevoIdFb
+        };
+        seqAsignado = seqFb;
+      }
+    }
+
+    // 2. Guardado permanente en Firebase Realtime Database
+    const guardadoEnFirebase = await guardarRegistroEnFirebase(registroFinal, seqAsignado);
+
+    // 3. Respaldo en el servidor local (/api/records -> data/claims.json)
     try {
       const endpoint = esEdicion ? `/api/records/${encodeURIComponent(idObjetivo)}` : "/api/records";
       const method = esEdicion ? "PUT" : "POST";
-      const payloadServidor = { ...datos, esEdicion };
+      const payloadServidor = { ...registroFinal, esEdicion };
 
       const resp = await fetch(endpoint, {
         method: method,
@@ -3230,17 +3544,17 @@ async function guardarReclamo(datos) {
       if (resp.ok) {
         const guardadoServidor = await resp.json();
         const normalizado = normalizarReclamo(guardadoServidor);
-        if (normalizado) registroFinal = normalizado;
-        const seqAsignado = extraerNumeroCorrelativo(registroFinal.id);
-        if (seqAsignado >= ultimoSeqServidor) {
-          ultimoSeqServidor = seqAsignado + 1;
+        if (normalizado && !guardadoEnFirebase) registroFinal = normalizado;
+        const seqSrv = extraerNumeroCorrelativo(registroFinal.id);
+        if (seqSrv >= ultimoSeqServidor) {
+          ultimoSeqServidor = seqSrv + 1;
         }
       }
     } catch (errServer) {
-      console.warn("Backend local no disponible, guardando en almacenamiento local:", errServer);
+      console.warn("Backend local no disponible, sincronizado con Firebase:", errServer);
     }
 
-    // 2. Actualizar memoria local (reclamosCache) al instante sin recargar
+    // 4. Actualizar memoria local (reclamosCache) al instante sin recargar
     if (esEdicion) {
       const idxActualizar = reclamosCache.findIndex(
         x => sonElMismoReclamo(x.id, idObjetivo) || sonElMismoReclamo(x.voucherNumber, idObjetivo)
@@ -3477,7 +3791,10 @@ async function ejecutarEliminacion() {
     idsEliminados.add(idNorm);
     localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
 
-    // 2. Eliminar en el backend local
+    // 2. Eliminar de Firebase Realtime Database
+    await eliminarRegistroEnFirebase(id);
+
+    // 3. Eliminar en el backend local
     try {
         await fetch(`/api/records/${encodeURIComponent(id)}`, { method: "DELETE" });
     } catch (e) {
@@ -3588,11 +3905,20 @@ async function ejecutarLimpiarTodo() {
     ultimoGuardadoLocalMs = Date.now();
 
     try {
+        const idsBorrados = [];
+        let maxSeq = ultimoSeqServidor > 0 ? (ultimoSeqServidor - 1) : 0;
         (reclamosCache || []).forEach(r => {
-            if (r.id) idsEliminados.add(String(r.id).trim().toLowerCase());
+            if (r.id) {
+                idsEliminados.add(String(r.id).trim().toLowerCase());
+                idsBorrados.push(r.id);
+            }
             if (r.voucherNumber) idsEliminados.add(String(r.voucherNumber).trim().toLowerCase());
+            const num = extraerNumeroCorrelativo(r.id || r.voucherNumber);
+            if (num > maxSeq) maxSeq = num;
         });
         localStorage.setItem("myg_reclamos_eliminados", JSON.stringify(Array.from(idsEliminados)));
+
+        await limpiarTodoEnFirebase(idsBorrados, maxSeq);
 
         try {
             await fetch("/api/records", { method: "DELETE" });
@@ -4433,7 +4759,36 @@ async function copiarCodigoAppsScript() {
     }
 }
 
-// Sincronización en tiempo real manejada por temporizadorRefresco en iniciarSesion()
+// Sincronización en tiempo real manejada por Firebase Realtime Database y temporizadorRefresco
+</script>
+
+<!-- 🔥 FIREBASE REALTIME DATABASE SDK Y CONFIGURACIÓN -->
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyD-111WPQSQttfnaVeemoAv8AQjeVctpjg",
+  authDomain: "control-vehiculos-myg.firebaseapp.com",
+  databaseURL: "https://control-vehiculos-myg-default-rtdb.firebaseio.com",
+  projectId: "control-vehiculos-myg",
+  storageBucket: "control-vehiculos-myg.appspot.com",
+  messagingSenderId: "307406595451",
+  appId: "1:307406595451:web:bdca576a0d146119c949de"
+};
+
+if (typeof firebase !== "undefined") {
+  if (!firebase.apps.length) {
+    firebase.initializeApp(firebaseConfig);
+  }
+  window.firebaseDb = firebase.database();
+  window.fbReclamosRef = window.firebaseDb.ref("reclamos");
+  window.fbEliminadosRef = window.firebaseDb.ref("reclamos_eliminados");
+  window.fbMetaRef = window.firebaseDb.ref("reclamos_meta");
+  window.fbSecuenciaRef = window.firebaseDb.ref("reclamos_meta/lastSeq");
+  if (typeof iniciarListenerFirebase === "function") {
+    iniciarListenerFirebase();
+  }
+}
 </script>
 
 </body>
